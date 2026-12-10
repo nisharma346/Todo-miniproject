@@ -9,6 +9,7 @@ const jwt = require('jsonwebtoken');
 // hum khud connection ka wait karte hain
 
 let cachedConnection = null;
+let cachedPromise = null;
 
 async function connectDB() {
     // Agar pehle se live connection hai toh wahi use karo
@@ -16,34 +17,38 @@ async function connectDB() {
         return cachedConnection;
     }
 
-    // Agar mongoose already connecting hai toh wait karo
-    if (mongoose.connection.readyState === 2) {
-        await new Promise((resolve, reject) => {
-            mongoose.connection.once('connected', resolve);
-            mongoose.connection.once('error', reject);
-        });
-        cachedConnection = mongoose.connection;
-        return cachedConnection;
+    // Agar purana connection drop ho gaya toh stale promise clear karo
+    if (mongoose.connection.readyState === 0 || mongoose.connection.readyState === 3) {
+        cachedConnection = null;
+        cachedPromise = null;
     }
 
-    // Pehli baar ya reconnect karna ho toh
-    try {
-        const conn = await mongoose.connect(process.env.MONGO_URI, {
-            serverSelectionTimeoutMS: 15000,
+    if (!process.env.MONGO_URI) {
+        throw new Error('MONGO_URI environment variable is not set.');
+    }
+
+    // Pehli baar ya reconnect karna ho toh (concurrent requests ek hi promise share karengi)
+    if (!cachedPromise) {
+        cachedPromise = mongoose.connect(process.env.MONGO_URI, {
+            serverSelectionTimeoutMS: 8000,
             socketTimeoutMS: 45000,
-            connectTimeoutMS: 15000,
+            connectTimeoutMS: 8000,
             maxPoolSize: 5,
             minPoolSize: 0,
             bufferCommands: true, // mongoose ko queries buffer karne do jab tak connect ho
+        }).then((conn) => {
+            cachedConnection = conn;
+            console.log("MongoDB se connection safal raha! 🚀");
+            return conn;
+        }).catch((err) => {
+            cachedConnection = null;
+            cachedPromise = null;
+            console.error("Database Connection Fail:", err.message);
+            throw new Error(`Database se connect nahi ho saka: ${err.message}`);
         });
-        cachedConnection = conn;
-        console.log("MongoDB se connection safal raha! 🚀");
-        return cachedConnection;
-    } catch (err) {
-        cachedConnection = null;
-        console.error("Database Connection Fail:", err.message);
-        throw new Error(`Database se connect nahi ho saka: ${err.message}`);
     }
+
+    return cachedPromise;
 }
 const {
     RECURRENCE_OPTIONS,
